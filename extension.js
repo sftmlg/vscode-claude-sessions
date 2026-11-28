@@ -35,6 +35,7 @@ const {
   filesForSession,
 } = require('./sessions');
 const { submitText, startDeliveryWatch } = require('./delivery');
+const { endSession } = require('./terminate');
 const { backupsFile, readBackups, takeBackup, splitsOf } = require('./backups');
 
 const AUTO_TITLE = /^[\u2800-\u28ff✳✻✽✶✢✦·*●○◐◓◑◒]\s*/u;
@@ -1670,6 +1671,14 @@ function activate(context) {
     const s = (await serviceSessions()).get(sessionId);
     if (s) execFile(remoteTmux(), ['-u', '-L', remoteSocket(), 'kill-session', '-t', `=${s.tmux}`], () => {});
   };
+  const endTimeouts = () => ({ exitMs: settings().get('endSession.exitWaitMs') ?? 15000, termMs: settings().get('endSession.termWaitMs') ?? 10000 });
+  const ensureProcessEnded = async (sessionId) => {
+    const pids = [...(await readRunningSessions()).entries()].filter(([, r]) => r.sessionId === sessionId).map(([pid]) => pid);
+    if (!pids.length) return;
+    const result = await endSession(sessionId, { ...endTimeouts(), pids });
+    tracker.log(`tab closed: session ${sessionId} ${result.ended ? `ended (${result.how})` : `still running, pids ${result.pids.join(',')}`}`);
+    if (result.ended && inService()) endServiceSession(sessionId);
+  };
   const attachService = (name, title) => {
     const open = attachedTerminal(name);
     if (open) {
@@ -1953,6 +1962,7 @@ function activate(context) {
         return;
       }
       if (m && m.sessionId) {
+        ensureProcessEnded(m.sessionId);
         if (m.status && m.status !== 'exited' && inService()) endServiceSession(m.sessionId);
         tracker.forget(m.sessionId);
         notifications.dismiss(m.sessionId);
@@ -2286,6 +2296,23 @@ function activate(context) {
         scheduleSync();
         return { sessionId };
       }
+      case 'closeSession':
+      case 'restartSession': {
+        need(typeof id === 'string' && id, 'sessionId');
+        const term = tracker.liveTerminals().find((t) => (tracker.meta.get(t) || {}).sessionId === id);
+        const meta = term && tracker.meta.get(term);
+        if (term && meta.status && meta.status !== 'exited') {
+          await submitText(term, '/exit', { submitDelayMs: settings().get('hub.submitDelayMs') ?? 150 }).catch((err) => tracker.log(`${cmd.type}: /exit not typed: ${err.message}`));
+        }
+        const result = await endSession(id, endTimeouts());
+        tracker.log(`${cmd.type}: session ${id} ${result.ended ? `ended (${result.how})` : 'still running'}`);
+        if (!result.ended) throw new Error(`${cmd.type}: still running after SIGKILL (pid ${result.pids.join(', ')})`);
+        if (term) term.dispose();
+        if (inService()) endServiceSession(id);
+        if (cmd.type === 'closeSession') return { sessionId: id, ended: true, how: result.how };
+        const reopened = await hubExecute({ id: cmd.id, type: 'openSession', sessionId: id });
+        return { ...reopened, ended: true, how: result.how };
+      }
       case 'openSession': {
         need(typeof id === 'string' && id, 'sessionId');
         const open = tracker.liveTerminals().find((t) => (tracker.meta.get(t) || {}).sessionId === id);
@@ -2337,6 +2364,24 @@ function activate(context) {
       .slice(0, 150)
       .map(row);
   };
+  const hubRunningSessions = async () => {
+    const names = store.readState().names || {};
+    const own = new Map();
+    for (const t of tracker.liveTerminals()) {
+      const m = tracker.meta.get(t);
+      if (m && m.sessionId) own.set(m.sessionId, t.name);
+    }
+    return [...(await readRunningSessions()).values()].map((r) => ({
+      sessionId: r.sessionId,
+      name: names[r.sessionId] || own.get(r.sessionId) || r.name || path.basename(r.cwd || '') || r.sessionId,
+      status: r.status || 'idle',
+      cwd: r.cwd || null,
+      pid: r.pid,
+      startedAt: r.startedAt,
+      configDir: r.configDir,
+      inThisWindow: own.has(r.sessionId),
+    }));
+  };
   const hubState = async () => {
     const state = store.readState();
     const snap = remoteView.snapshot;
@@ -2372,6 +2417,7 @@ function activate(context) {
       archived: Object.keys(state.archived || {}),
       openTabs: tracker.namedLiveTabs().map((t) => ({ sessionId: t.sessionId, name: t.name, busy: status.get(t.sessionId) === 'busy', waiting: status.get(t.sessionId) === 'waiting', status: status.get(t.sessionId) || null, title: liveTitle.get(t.sessionId) || t.name })),
       liveTabs: tracker.groups.slice(0, 3).flatMap((g, column) => g.filter((t) => tracker.liveTerminals().includes(t) && (tracker.meta.get(t) || {}).sessionId).map((t, row) => ({ sessionId: tracker.meta.get(t).sessionId, title: t.name, status: tracker.meta.get(t).status || null, column, row, since: tracker.meta.get(t).statusChangedAt || null }))),
+      runningSessions: await hubRunningSessions(),
       commands: [...hubCommands.values()].map((e) => ({ ...e })),
       backups: hubBackups().map((b, index) => ({ index, at: b.at, tabs: b.tabs.map((t) => ({ sessionId: t.sessionId, name: t.name, group: t.group })) })),
       remote: remote && remote.map(({ target, ...row }) => row),
