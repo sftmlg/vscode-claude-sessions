@@ -17,7 +17,8 @@ async function endSession(sessionId, opts = {}) {
   const read = o.readRunning || readRunningSessions;
   const kill = o.kill || ((pid, sig) => process.kill(pid, sig));
   const only = o.pids ? new Set(o.pids) : null;
-  const pidsOf = async () => [...(await read()).entries()].filter(([pid, s]) => s.sessionId === sessionId && (!only || only.has(pid))).map(([pid]) => pid);
+  const signalable = (pid) => Number.isInteger(pid) && pid > 1 && pid !== process.pid && pid !== process.ppid;
+  const pidsOf = async () => [...(await read()).entries()].filter(([pid, s]) => s.sessionId === sessionId && signalable(pid) && (!only || only.has(pid))).map(([pid]) => pid);
   const initial = await pidsOf();
   if (!initial.length) return { ended: true, how: 'not-running', pids: [] };
   if (await waitDead(initial, o.exitMs, o.stepMs)) return { ended: true, how: 'exited', pids: initial };

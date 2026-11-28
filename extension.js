@@ -316,6 +316,7 @@ class Tracker {
         if (m.sessionId && m.sessionId !== s.sessionId) this.forget(m.sessionId);
         m.sessionId = s.sessionId;
         m.cwd = s.cwd;
+        m.pid = s.pid;
         m.expectedSessionId = null;
       }
       if (!m.cwd) {
@@ -1672,10 +1673,10 @@ function activate(context) {
     if (s) execFile(remoteTmux(), ['-u', '-L', remoteSocket(), 'kill-session', '-t', `=${s.tmux}`], () => {});
   };
   const endTimeouts = () => ({ exitMs: settings().get('endSession.exitWaitMs') ?? 15000, termMs: settings().get('endSession.termWaitMs') ?? 10000 });
-  const ensureProcessEnded = async (sessionId) => {
-    const pids = [...(await readRunningSessions()).entries()].filter(([, r]) => r.sessionId === sessionId).map(([pid]) => pid);
-    if (!pids.length) return;
-    const result = await endSession(sessionId, { ...endTimeouts(), pids });
+  const ensureProcessEnded = async (sessionId, pid) => {
+    if (!pid) return;
+    const result = await endSession(sessionId, { ...endTimeouts(), pids: [pid] });
+    if (result.how === 'not-running') return;
     tracker.log(`tab closed: session ${sessionId} ${result.ended ? `ended (${result.how})` : `still running, pids ${result.pids.join(',')}`}`);
     if (result.ended && inService()) endServiceSession(sessionId);
   };
@@ -1962,7 +1963,7 @@ function activate(context) {
         return;
       }
       if (m && m.sessionId) {
-        ensureProcessEnded(m.sessionId);
+        ensureProcessEnded(m.sessionId, m.pid);
         if (m.status && m.status !== 'exited' && inService()) endServiceSession(m.sessionId);
         tracker.forget(m.sessionId);
         notifications.dismiss(m.sessionId);

@@ -87,6 +87,15 @@ test('restart: ending the old process never signals a new process that resumed t
   assert.strictEqual(fresh.signalCode, null);
 });
 
+test('close: the extension host, its parent, init and process groups are never signalled, whatever the registry claims', async () => {
+  const id = '99999999-9999-9999-9999-999999999999';
+  const bogus = new Map([process.pid, process.ppid, 1, 0, -1].map((pid) => [pid, { sessionId: id }]));
+  const signals = [];
+  const result = await endSession(id, { ...fast, readRunning: async () => bogus, kill: (pid, sig) => signals.push([pid, sig]) });
+  assert.deepStrictEqual(signals, []);
+  assert.strictEqual(result.how, 'not-running');
+});
+
 test('discovery: sessions in every ~/.claude-* dir and in CLAUDE_CONFIG_DIR are listed, a stale file with a reused pid is not', async () => {
   const idA = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
   const idB = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
@@ -109,10 +118,16 @@ test('discovery: sessions in every ~/.claude-* dir and in CLAUDE_CONFIG_DIR are 
   } finally {
     delete process.env.CLAUDE_CONFIG_DIR;
   }
-  const real = execFileSync('ps', ['-o', 'lstart=', '-p', String(a.pid)]).toString().trim();
+  const real = execFileSync('ps', ['-o', 'lstart=', '-p', String(a.pid)], { env: { ...process.env, TZ: 'UTC', LC_ALL: 'C' } }).toString().trim();
   const file = path.join(claudeHome, 'sessions', `${a.pid}.json`);
   fs.writeFileSync(file, JSON.stringify({ pid: a.pid, sessionId: idA, cwd: workspace, status: 'idle', procStart: real }));
-  assert.ok([...(await readRunningSessions()).values()].some((r) => r.sessionId === idA), 'the real procStart is accepted');
+  const saved = { TZ: process.env.TZ, LANG: process.env.LANG, LC_ALL: process.env.LC_ALL };
+  Object.assign(process.env, { TZ: 'Pacific/Kiritimati', LANG: 'de_DE.UTF-8', LC_ALL: 'de_DE.UTF-8' });
+  try {
+    assert.ok([...(await readRunningSessions()).values()].some((r) => r.sessionId === idA), 'a procStart written by Claude (UTC, C locale) is accepted in any local time zone and locale');
+  } finally {
+    for (const [k, v] of Object.entries(saved)) v === undefined ? delete process.env[k] : (process.env[k] = v);
+  }
   [a, b, c, reused].forEach((x) => x.kill('SIGKILL'));
 });
 
@@ -171,17 +186,39 @@ test('closeSession types /exit, ends a claude that ignores it, closes the tab an
   }
 });
 
-test('closing a tab by hand ends the claude that outlived it, and only the processes the session had at that moment', async () => {
+test('closing a tab by hand ends the claude that outlived it, never the same session running in another window', async () => {
   const id = '77777777-7777-7777-7777-777777777777';
   const child = await startClaude(POLITE, claudeHome, id);
+  const elsewhere = await startClaude(POLITE, path.join(home, '.claude-abo7'), id);
   const { fake, api } = await hubSetup();
   try {
     await api.activeView.ready;
-    const term = fake.vscode.window.createTerminal({ name: 'orphaning' });
-    api.tracker.meta.set(term, { name: 'orphaning', nameSource: 'user', sessionId: id, status: 'exited' });
+    const term = fake.vscode.window.createTerminal({ name: 'orphaning', pid: child.pid });
+    await api.tracker.poll();
+    assert.strictEqual(api.tracker.meta.get(term).sessionId, id, 'the poll found the tab\'s own claude');
     term.dispose();
     assert.strictEqual(await gone(child), 'SIGTERM');
+    await new Promise((r) => setTimeout(r, 500));
+    assert.deepStrictEqual({ exit: elsewhere.exitCode, signal: elsewhere.signalCode }, { exit: null, signal: null }, 'the other window keeps its claude');
   } finally {
     api.deactivate();
+    elsewhere.kill('SIGKILL');
+  }
+});
+
+test('closing a tab whose claude was never seen signals nothing', async () => {
+  const id = '88888888-8888-8888-8888-888888888888';
+  const other = await startClaude(POLITE, claudeHome, id);
+  const { fake, api } = await hubSetup();
+  try {
+    await api.activeView.ready;
+    const term = fake.vscode.window.createTerminal({ name: 'unseen' });
+    api.tracker.meta.set(term, { name: 'unseen', nameSource: 'user', sessionId: id, status: 'exited' });
+    term.dispose();
+    await new Promise((r) => setTimeout(r, 1200));
+    assert.deepStrictEqual({ exit: other.exitCode, signal: other.signalCode }, { exit: null, signal: null });
+  } finally {
+    api.deactivate();
+    other.kill('SIGKILL');
   }
 });
