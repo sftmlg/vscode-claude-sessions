@@ -177,17 +177,39 @@ test('closeSession types /exit, ends a claude that ignores it, closes the tab an
   }
 });
 
-test('closing a tab by hand ends the claude that outlived it, and only the processes the session had at that moment', async () => {
+test('closing a tab by hand ends the claude that outlived it, never the same session running in another window', async () => {
   const id = '77777777-7777-7777-7777-777777777777';
   const child = await startClaude(POLITE, claudeHome, id);
+  const elsewhere = await startClaude(POLITE, path.join(home, '.claude-abo7'), id);
   const { fake, api } = await hubSetup();
   try {
     await api.activeView.ready;
-    const term = fake.vscode.window.createTerminal({ name: 'orphaning' });
-    api.tracker.meta.set(term, { name: 'orphaning', nameSource: 'user', sessionId: id, status: 'exited' });
+    const term = fake.vscode.window.createTerminal({ name: 'orphaning', pid: child.pid });
+    await api.tracker.poll();
+    assert.strictEqual(api.tracker.meta.get(term).sessionId, id, 'the poll found the tab\'s own claude');
     term.dispose();
     assert.strictEqual(await gone(child), 'SIGTERM');
+    await new Promise((r) => setTimeout(r, 500));
+    assert.deepStrictEqual({ exit: elsewhere.exitCode, signal: elsewhere.signalCode }, { exit: null, signal: null }, 'the other window keeps its claude');
   } finally {
     api.deactivate();
+    elsewhere.kill('SIGKILL');
+  }
+});
+
+test('closing a tab whose claude was never seen signals nothing', async () => {
+  const id = '88888888-8888-8888-8888-888888888888';
+  const other = await startClaude(POLITE, claudeHome, id);
+  const { fake, api } = await hubSetup();
+  try {
+    await api.activeView.ready;
+    const term = fake.vscode.window.createTerminal({ name: 'unseen' });
+    api.tracker.meta.set(term, { name: 'unseen', nameSource: 'user', sessionId: id, status: 'exited' });
+    term.dispose();
+    await new Promise((r) => setTimeout(r, 1200));
+    assert.deepStrictEqual({ exit: other.exitCode, signal: other.signalCode }, { exit: null, signal: null });
+  } finally {
+    api.deactivate();
+    other.kill('SIGKILL');
   }
 });
