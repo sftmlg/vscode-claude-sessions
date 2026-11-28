@@ -87,6 +87,15 @@ test('restart: ending the old process never signals a new process that resumed t
   assert.strictEqual(fresh.signalCode, null);
 });
 
+test('close: the extension host, its parent, init and process groups are never signalled, whatever the registry claims', async () => {
+  const id = '99999999-9999-9999-9999-999999999999';
+  const bogus = new Map([process.pid, process.ppid, 1, 0, -1].map((pid) => [pid, { sessionId: id }]));
+  const signals = [];
+  const result = await endSession(id, { ...fast, readRunning: async () => bogus, kill: (pid, sig) => signals.push([pid, sig]) });
+  assert.deepStrictEqual(signals, []);
+  assert.strictEqual(result.how, 'not-running');
+});
+
 test('discovery: sessions in every ~/.claude-* dir and in CLAUDE_CONFIG_DIR are listed, a stale file with a reused pid is not', async () => {
   const idA = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
   const idB = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
