@@ -1,0 +1,10 @@
+pre-commit:
+  commands:
+    syntax:
+      glob: "*.js"
+      run: for f in {staged_files}; do node --check "$f" || exit 1; done
+
+pre-push:
+  commands:
+    verify:
+      run: node --test --test-force-exit $(ls test/*.test.js | grep -v stability) remote/test/*.test.js

@@ -7,7 +7,7 @@ const MAX_BACKOFF_MS = 30000;
 const REQUEST_TIMEOUT_MS = 5000;
 const WATCHDOG_MS = 60000;
 const DEFAULT_TIMEOUT_MS = 30000;
-const COMMAND_TIMEOUTS_MS = { newSession: 120000, openSession: 120000, sendText: 20000 };
+const COMMAND_TIMEOUTS_MS = { newSession: 120000, openSession: 120000, sendText: 20000, closeSession: 90000, restartSession: 180000 };
 const PARALLEL_TYPES = new Set(['checkUpdate']);
 
 function createHub({ url, enabled, buildState, execute, repo, log = () => {}, fetchImpl = globalThis.fetch, pollMs = POLL_MS, debounceMs = PUSH_DEBOUNCE_MS, onProgress = () => {}, watchdogMs = WATCHDOG_MS, timeouts = {} }) {

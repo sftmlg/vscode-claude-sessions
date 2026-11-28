@@ -10,10 +10,10 @@ const TAIL_BYTES = 512 * 1024;
 const STORED_TEXT = 2000;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const run = (cmd, args) =>
-  new Promise((res) => execFile(cmd, args, { maxBuffer: 32 * 1024 * 1024 }, (err, out) => res(err ? '' : out)));
+const run = (cmd, args, env) =>
+  new Promise((res) => execFile(cmd, args, { maxBuffer: 32 * 1024 * 1024, env }, (err, out) => res(err ? '' : out)));
 
-function claudeDirs() {
+function claudeDirs(extra = []) {
   const home = os.homedir();
   const dirs = [];
   let entries = [];
@@ -25,14 +25,39 @@ function claudeDirs() {
     const d = path.join(home, e);
     if (fs.existsSync(path.join(d, 'projects')) || fs.existsSync(path.join(d, 'sessions'))) dirs.push(d);
   }
-  const env = process.env.CLAUDE_CONFIG_DIR;
-  if (env && !dirs.includes(env)) dirs.push(env);
+  for (const d of [process.env.CLAUDE_CONFIG_DIR, ...extra]) {
+    if (d && !dirs.includes(d)) dirs.push(d);
+  }
   return dirs;
+}
+
+let envDirsCache = { at: 0, dirs: [] };
+async function processConfigDirs(ttlMs = 30000) {
+  if (Date.now() - envDirsCache.at < ttlMs) return envDirsCache.dirs;
+  const out = await run('ps', ['eww', '-Ao', 'command=']);
+  const dirs = new Set();
+  for (const m of out.matchAll(/(?:^|\s)CLAUDE_CONFIG_DIR=(\/\S+)/g)) {
+    if (fs.existsSync(path.join(m[1], 'sessions'))) dirs.add(m[1]);
+  }
+  envDirsCache = { at: Date.now(), dirs: [...dirs] };
+  return envDirsCache.dirs;
+}
+
+// Claude Code writes procStart as ps lstart in UTC and the C locale.
+async function processStarts() {
+  const out = await run('ps', ['-Ao', 'pid=,lstart='], { ...process.env, TZ: 'UTC', LC_ALL: 'C' });
+  const starts = new Map();
+  for (const line of out.split('\n')) {
+    const m = line.trim().match(/^(\d+)\s+(.+)$/);
+    if (m) starts.set(Number(m[1]), m[2].replace(/\s+/g, ' '));
+  }
+  return starts;
 }
 
 async function readRunningSessions() {
   const byPid = new Map();
-  for (const d of claudeDirs()) {
+  let starts = null;
+  for (const d of claudeDirs(await processConfigDirs())) {
     const dir = path.join(d, 'sessions');
     let files = [];
     try {
@@ -45,7 +70,13 @@ async function readRunningSessions() {
       try {
         const j = JSON.parse(await fsp.readFile(path.join(dir, f), 'utf8'));
         const pid = Number(j.pid || parseInt(f, 10));
-        if (j.sessionId && isAlive(pid)) byPid.set(pid, { sessionId: j.sessionId, cwd: j.cwd, status: j.status });
+        if (!j.sessionId || !isAlive(pid)) continue;
+        if (j.procStart) {
+          starts = starts || (await processStarts());
+          const actual = starts.get(pid);
+          if (actual && actual !== String(j.procStart).replace(/\s+/g, ' ')) continue;
+        }
+        byPid.set(pid, { sessionId: j.sessionId, cwd: j.cwd, status: j.status, pid, name: j.name || null, startedAt: j.startedAt || null, configDir: d });
       } catch {}
     }
   }
@@ -779,4 +810,4 @@ function pickByName(sessions, name, runningIds = new Set()) {
   return sessions.filter((s) => s.customTitle && re.test(s.customTitle) && !runningIds.has(s.id));
 }
 
-module.exports = { filesForSession, sessionPaths, loadCache, loadTextCache, peekMeta, searchSessions, scoredSearch, conversationText, foldText, matchSnippet, deepSnippet, readStateFile, writeStatePatch, timeAgo, archiveDuplicates, readState, sessionName, archiveInState, pickByName, tabPresentation, SLUG_RE, renameSession, claudeDirs, readRunningSessions, processChildren, findSession, cwdOfPid, withTimeout, sleep, isSyntheticPrompt, formatTime, oneLine, sessionSummary, sessionMeta, metaForSession, listRepoSessions };
+module.exports = { filesForSession, sessionPaths, loadCache, loadTextCache, peekMeta, searchSessions, scoredSearch, conversationText, foldText, matchSnippet, deepSnippet, readStateFile, writeStatePatch, timeAgo, archiveDuplicates, readState, sessionName, archiveInState, pickByName, tabPresentation, SLUG_RE, renameSession, claudeDirs, readRunningSessions, isAlive, processChildren, findSession, cwdOfPid, withTimeout, sleep, isSyntheticPrompt, formatTime, oneLine, sessionSummary, sessionMeta, metaForSession, listRepoSessions };

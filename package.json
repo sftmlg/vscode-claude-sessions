@@ -20,7 +20,7 @@
     "test": "node --test --test-force-exit test/*.test.js remote/test/*.test.js",
     "list": "node cli.js list",
     "bench": "node bench.js",
-    "verify": "node --check extension.js && node --check sessions.js && node --check hub.js && node --check promptSelect.js && node --check cli.js && for f in remote/*.js; do node --check \"$f\" || exit 1; done && npm test",
+    "verify": "node --check extension.js && node --check sessions.js && node --check hub.js && node --check terminate.js && node --check promptSelect.js && node --check cli.js && for f in remote/*.js; do node --check \"$f\" || exit 1; done && npm test",
     "release": "./release.sh"
   },
   "contributes": {
@@ -710,6 +710,18 @@
           "default": 150,
           "scope": "machine",
           "description": "Pause between the pasted text and the Enter key of the hub command sendText, so Claude Code sees a real keypress."
+        },
+        "claudeSessions.endSession.exitWaitMs": {
+          "type": "number",
+          "default": 15000,
+          "scope": "machine",
+          "description": "How long a closed or restarted session gets to exit on its own before it is sent SIGTERM."
+        },
+        "claudeSessions.endSession.termWaitMs": {
+          "type": "number",
+          "default": 10000,
+          "scope": "machine",
+          "description": "How long a session gets after SIGTERM before it is sent SIGKILL."
         },
         "claudeSessions.hub.deliveryTimeoutMs": {
           "type": "number",
