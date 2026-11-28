@@ -10,8 +10,8 @@ const TAIL_BYTES = 512 * 1024;
 const STORED_TEXT = 2000;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const run = (cmd, args) =>
-  new Promise((res) => execFile(cmd, args, { maxBuffer: 32 * 1024 * 1024 }, (err, out) => res(err ? '' : out)));
+const run = (cmd, args, env) =>
+  new Promise((res) => execFile(cmd, args, { maxBuffer: 32 * 1024 * 1024, env }, (err, out) => res(err ? '' : out)));
 
 function claudeDirs(extra = []) {
   const home = os.homedir();
@@ -43,8 +43,9 @@ async function processConfigDirs(ttlMs = 30000) {
   return envDirsCache.dirs;
 }
 
+// Claude Code writes procStart as ps lstart in UTC and the C locale.
 async function processStarts() {
-  const out = await run('ps', ['-Ao', 'pid=,lstart=']);
+  const out = await run('ps', ['-Ao', 'pid=,lstart='], { ...process.env, TZ: 'UTC', LC_ALL: 'C' });
   const starts = new Map();
   for (const line of out.split('\n')) {
     const m = line.trim().match(/^(\d+)\s+(.+)$/);

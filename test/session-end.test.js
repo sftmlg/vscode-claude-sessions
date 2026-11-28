@@ -109,10 +109,16 @@ test('discovery: sessions in every ~/.claude-* dir and in CLAUDE_CONFIG_DIR are 
   } finally {
     delete process.env.CLAUDE_CONFIG_DIR;
   }
-  const real = execFileSync('ps', ['-o', 'lstart=', '-p', String(a.pid)]).toString().trim();
+  const real = execFileSync('ps', ['-o', 'lstart=', '-p', String(a.pid)], { env: { ...process.env, TZ: 'UTC', LC_ALL: 'C' } }).toString().trim();
   const file = path.join(claudeHome, 'sessions', `${a.pid}.json`);
   fs.writeFileSync(file, JSON.stringify({ pid: a.pid, sessionId: idA, cwd: workspace, status: 'idle', procStart: real }));
-  assert.ok([...(await readRunningSessions()).values()].some((r) => r.sessionId === idA), 'the real procStart is accepted');
+  const saved = { TZ: process.env.TZ, LANG: process.env.LANG, LC_ALL: process.env.LC_ALL };
+  Object.assign(process.env, { TZ: 'Pacific/Kiritimati', LANG: 'de_DE.UTF-8', LC_ALL: 'de_DE.UTF-8' });
+  try {
+    assert.ok([...(await readRunningSessions()).values()].some((r) => r.sessionId === idA), 'a procStart written by Claude (UTC, C locale) is accepted in any local time zone and locale');
+  } finally {
+    for (const [k, v] of Object.entries(saved)) v === undefined ? delete process.env[k] : (process.env[k] = v);
+  }
   [a, b, c, reused].forEach((x) => x.kill('SIGKILL'));
 });
 
