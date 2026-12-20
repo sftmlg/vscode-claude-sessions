@@ -34,7 +34,7 @@ const {
   writeStatePatch,
   filesForSession,
 } = require('./sessions');
-const { submitText, startDeliveryWatch } = require('./delivery');
+const { submitText, submitToPane, startDeliveryWatch } = require('./delivery');
 const { endSession } = require('./terminate');
 const { backupsFile, readBackups, takeBackup, splitsOf } = require('./backups');
 
@@ -1668,6 +1668,11 @@ function activate(context) {
     return bySession;
   };
   inactiveView.serviceSessions = serviceSessions;
+  const runServiceTmux = (args, input) =>
+    new Promise((resolve, reject) => {
+      const child = execFile(remoteTmux(), ['-u', '-L', remoteSocket(), ...args], { timeout: 10000 }, (err, out) => (err ? reject(err) : resolve(String(out))));
+      if (input !== undefined) child.stdin.end(input);
+    });
   const endServiceSession = async (sessionId) => {
     const s = (await serviceSessions()).get(sessionId);
     if (s) execFile(remoteTmux(), ['-u', '-L', remoteSocket(), 'kill-session', '-t', `=${s.tmux}`], () => {});
@@ -2229,12 +2234,14 @@ function activate(context) {
       case 'sendText': {
         need(typeof id === 'string' && id && typeof cmd.text === 'string' && cmd.text.trim(), 'sessionId/text');
         const term = tracker.liveTerminals().find((t) => (tracker.meta.get(t) || {}).sessionId === id);
-        if (!term) throw new Error('no tab');
+        const pane = inService() ? (await serviceSessions()).get(id) : undefined;
+        if (!term && !pane) throw new Error('no tab');
         const text = cmd.text.replace(/\x1b/g, '').replace(/\r\n?/g, '\n');
-        const busy = (tracker.meta.get(term) || {}).status === 'busy';
+        const busy = term ? (tracker.meta.get(term) || {}).status === 'busy' : false;
         const files = (await filesForSession(id)).map((f) => f.file);
         const watch = startDeliveryWatch(files, text, { timeoutMs: settings().get('hub.deliveryTimeoutMs') ?? 10000 });
-        await submitText(term, text, { submitDelayMs: settings().get('hub.submitDelayMs') ?? 150 });
+        if (pane) await submitToPane(runServiceTmux, pane.tmux, text);
+        else await submitText(term, text, { submitDelayMs: settings().get('hub.submitDelayMs') ?? 150 });
         const delivered = await watch;
         const note = delivered ? (busy ? 'queued while busy' : undefined) : 'not seen in the session file within the timeout';
         return { delivered, ...(note ? { note } : {}) };
