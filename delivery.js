@@ -10,6 +10,19 @@ async function submitText(term, text, { submitDelayMs = 150, wait = sleep } = {}
   term.sendText('\r', false);
 }
 
+const PANE_NAME = /^cc-[a-z0-9-]{1,40}$/;
+
+// Straight into the pane: a VS Code tab that is only a tmux client drops typed keys while that client sits in copy mode.
+async function submitToPane(run, name, text, { bufferId = `hub-${process.pid}-${Date.now()}`, submitDelayMs = 50, wait = sleep } = {}) {
+  if (!PANE_NAME.test(String(name))) throw new Error(`invalid pane name "${name}"`);
+  const target = `=${name}:`;
+  if (String(await run(['display', '-p', '-t', target, '#{pane_in_mode}'])).trim() === '1') await run(['send-keys', '-t', target, '-X', 'cancel']);
+  await run(['load-buffer', '-b', bufferId, '-'], text);
+  await run(['paste-buffer', '-p', '-d', '-b', bufferId, '-t', target]);
+  await wait(submitDelayMs);
+  await run(['send-keys', '-t', target, 'Enter']);
+}
+
 function sizesOf(files) {
   const sizes = new Map();
   for (const f of files) {
@@ -69,4 +82,4 @@ function startDeliveryWatch(files, text, opts = {}) {
   return watchDelivery(files, text, { ...opts, sizes: sizesOf(files) });
 }
 
-module.exports = { submitText, startDeliveryWatch };
+module.exports = { submitText, submitToPane, startDeliveryWatch };
