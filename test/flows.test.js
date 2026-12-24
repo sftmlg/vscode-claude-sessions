@@ -60,7 +60,8 @@ async function activeItemFor(api, terminal) {
 
 async function shownInactive(api) {
   let items = await api.inactiveView.getChildren();
-  while (api.inactiveView.rebuilding) {
+  // Bounded: on a slow machine the poller asks for the next rebuild before this one ends, and the loop never stopped.
+  for (let round = 0; round < 5 && api.inactiveView.rebuilding; round += 1) {
     await api.inactiveView.rebuilding;
     items = await api.inactiveView.getChildren();
   }
