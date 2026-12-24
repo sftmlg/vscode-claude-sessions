@@ -20,6 +20,8 @@
     <key>CLAUDE_REMOTE_CONFIG</key>
     <string>{{CONFIG}}</string>
   </dict>
+  <key>ProcessType</key>
+  <string>Interactive</string>
   <key>LimitLoadToSessionType</key>
   <string>Aqua</string>
   <key>RunAtLoad</key>

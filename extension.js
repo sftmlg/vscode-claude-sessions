@@ -277,22 +277,22 @@ class Tracker {
 
   poll() {
     if (this.scanning || this.disposed) return Promise.resolve();
+    if (this.pollQueued) return this.pollQueued;
     if (this.pollRun) {
-      this.pollAgain = true;
-      return this.pollRun;
+      // One follow-up pass, not a loop: where a pass outlasts the poll interval, a loop never ends and its callers hang.
+      this.pollQueued = this.pollRun.then(() => {
+        this.pollQueued = null;
+        return this.poll();
+      });
+      return this.pollQueued;
     }
-    this.pollRun = (async () => {
-      do {
-        this.pollAgain = false;
-        try {
-          await this.pollOnce();
-        } catch (err) {
-          if (this.log) this.log(`poll failed: ${err && err.stack ? err.stack : err}`);
-        }
-      } while (this.pollAgain && !this.scanning);
-    })().finally(() => {
-      this.pollRun = null;
-    });
+    this.pollRun = this.pollOnce()
+      .catch((err) => {
+        if (this.log) this.log(`poll failed: ${err && err.stack ? err.stack : err}`);
+      })
+      .finally(() => {
+        this.pollRun = null;
+      });
     return this.pollRun;
   }
 
@@ -1504,46 +1504,51 @@ function activate(context) {
   const choose = async ({ allowPlain }) => {
     pickerOpen = true;
     const qp = vscode.window.createQuickPick();
+    let debounce;
+    // Subscribed before show(): a picker dismissed while the list still loads would otherwise never resolve.
+    const closed = new Promise((resolve) => {
+      qp.onDidAccept(() => resolve(qp.selectedItems[0]));
+      qp.onDidHide(() => resolve(undefined));
+    });
     try {
       qp.placeholder = 'Search sessions by name or content, or start a new Claude session';
       qp.matchOnDescription = false;
       qp.busy = true;
       qp.show();
-      const sessions = await view.inactiveSessions().catch(() => []);
-      const archived = store.readState().archived || {};
-      const isFavorite = (id) => notifications.isFavorite(id);
-      const fixed = [
-        { label: '$(sparkle) New Claude session', alwaysShow: true, choice: { kind: 'newSession' } },
-        ...(allowPlain ? [{ label: '$(terminal) New plain terminal', alwaysShow: true, choice: { kind: 'terminal' } }] : []),
-      ];
-      const toItem = (s, query) => ({
-        label: `${isFavorite(s.id) ? '★' : '☆'} ${s.title}`,
-        description: `${sessionSummary(s.meta)}${archived[s.id] ? ' · archived' : ''}`,
-        detail: query ? matchSnippet(s, query) : undefined,
-        alwaysShow: true,
-        choice: { kind: 'session', tab: { name: s.title, sessionId: s.id, cwd: s.meta.cwd } },
-      });
-      let run = 0;
-      const render = async (query) => {
-        const mine = ++run;
-        qp.busy = true;
-        const list = query.trim() ? await searchSessions(sessions, query) : pickerOrder(sessions, isFavorite, (id) => Boolean(archived[id]));
-        if (mine !== run) return;
-        qp.items = [...fixed, { label: query.trim() ? `${list.length} matching sessions` : 'Sessions', kind: vscode.QuickPickItemKind.Separator }, ...list.map((x) => toItem(x, query))];
-        qp.busy = false;
+      const load = async () => {
+        const sessions = await view.inactiveSessions().catch(() => []);
+        const archived = store.readState().archived || {};
+        const isFavorite = (id) => notifications.isFavorite(id);
+        const fixed = [
+          { label: '$(sparkle) New Claude session', alwaysShow: true, choice: { kind: 'newSession' } },
+          ...(allowPlain ? [{ label: '$(terminal) New plain terminal', alwaysShow: true, choice: { kind: 'terminal' } }] : []),
+        ];
+        const toItem = (s, query) => ({
+          label: `${isFavorite(s.id) ? '★' : '☆'} ${s.title}`,
+          description: `${sessionSummary(s.meta)}${archived[s.id] ? ' · archived' : ''}`,
+          detail: query ? matchSnippet(s, query) : undefined,
+          alwaysShow: true,
+          choice: { kind: 'session', tab: { name: s.title, sessionId: s.id, cwd: s.meta.cwd } },
+        });
+        let run = 0;
+        const render = async (query) => {
+          const mine = ++run;
+          qp.busy = true;
+          const list = query.trim() ? await searchSessions(sessions, query) : pickerOrder(sessions, isFavorite, (id) => Boolean(archived[id]));
+          if (mine !== run) return;
+          qp.items = [...fixed, { label: query.trim() ? `${list.length} matching sessions` : 'Sessions', kind: vscode.QuickPickItemKind.Separator }, ...list.map((x) => toItem(x, query))];
+          qp.busy = false;
+        };
+        qp.onDidChangeValue((value) => {
+          clearTimeout(debounce);
+          debounce = setTimeout(() => render(value), 150);
+        });
+        await render('');
       };
-      let debounce;
-      qp.onDidChangeValue((value) => {
-        clearTimeout(debounce);
-        debounce = setTimeout(() => render(value), 150);
-      });
-      await render('');
-      const picked = await new Promise((resolve) => {
-        qp.onDidAccept(() => resolve(qp.selectedItems[0]));
-        qp.onDidHide(() => resolve(undefined));
-      });
+      const picked = await Promise.race([closed, load().then(() => closed)]);
       return picked ? picked.choice : null;
     } finally {
+      clearTimeout(debounce);
       qp.dispose();
       pickerOpen = false;
     }

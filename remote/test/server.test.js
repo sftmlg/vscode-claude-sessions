@@ -50,7 +50,7 @@ function client(port) {
     const c = { ws, json: [], frames: [] };
     c.send = (m) => ws.send(JSON.stringify(m));
     c.find = (pred) => c.json.find(pred);
-    c.wait = (pred, what) => waitFor(() => c.json.find(pred), { what, timeout: 6000 });
+    c.wait = (pred, what) => waitFor(() => c.json.find(pred), { what });
     c.text = (name) => c.frames.filter((f) => f.sessionId === name).map((f) => f.bytes.toString('utf8')).join('');
     ws.on('message', (data, binary) => (binary ? c.frames.push(parseFrame(Buffer.from(data))) : c.json.push(JSON.parse(String(data)))));
     ws.once('open', () => resolve(c));
@@ -127,7 +127,10 @@ test('hub end to end on a throwaway tmux socket', async (t) => {
     unsubscribe: (id) => subscribed.delete(id),
     notify: async (n) => (pushed.push(n), { sent: 1 }),
   };
-  const hub = await start(config, { peerCheck: { verify: async () => ({ ok: true, reason: null }) }, auth, registry, log: (m) => logs.push(m), helloTimeoutMs: 400, push, probeFolder: async () => folderState, tailnet: { viewerHost: async (ip) => (ip === '100.64.0.9' ? 'laptop.example.test' : null), selfName: async () => 'studio' } });
+  let clockOffset = 0;
+  let frozenAt = null;
+  const inputClock = () => frozenAt ?? Date.now() + clockOffset;
+  const hub = await start(config, { inputClock, peerCheck: { verify: async () => ({ ok: true, reason: null }) }, auth, registry, log: (m) => logs.push(m), push, probeFolder: async () => folderState, tailnet: { viewerHost: async (ip) => (ip === '100.64.0.9' ? 'laptop.example.test' : null), selfName: async () => 'studio' } });
   t.after(async () => {
     await hub.close();
     killServer(ctx);
@@ -232,7 +235,7 @@ test('hub end to end on a throwaway tmux socket', async (t) => {
     c.send({ t: 'key', id: 'b-k', sessionId: 'cc-int', key: 'y' });
     c.send({ t: 'key', id: 'b-e', sessionId: 'cc-int', key: 'Enter' });
     c.send({ t: 'send', id: 'b-4', sessionId: 'cc-int', text: 'burst-4' });
-    await waitFor(() => ['b-0', 'b-1', 'b-2', 'b-3', 'b-k', 'b-e', 'b-4'].every((id) => c.json.some((m) => m.t === 'ack' && m.id === id && m.ok)), { what: 'burst acks', timeout: 8000 });
+    await waitFor(() => ['b-0', 'b-1', 'b-2', 'b-3', 'b-k', 'b-e', 'b-4'].every((id) => c.json.some((m) => m.t === 'ack' && m.id === id && m.ok)), { what: 'burst acks' });
     await waitFor(() => capture(ctx, 'cc-int').includes('got:burst-4'), { what: 'last burst line' });
     const got = capture(ctx, 'cc-int').split('\n').filter((l) => /^got:(burst|y$)/.test(l));
     assert.deepStrictEqual(got, ['got:burst-0', 'got:burst-1', 'got:burst-2', 'got:burst-3', 'got:y', 'got:burst-4']);
@@ -251,7 +254,7 @@ test('hub end to end on a throwaway tmux socket', async (t) => {
       d.send({ t: 'send', id: `x-${i}`, sessionId: 'cc-int', text: `from-b-${i}` });
     }
     d.send({ t: 'send', id: 'm-1', sessionId: 'cc-int', text: 'reused id from b' });
-    await waitFor(() => c.json.filter((m) => m.t === 'ack' && /^x-/.test(m.id) && m.ok).length === 4 && d.json.filter((m) => m.t === 'ack' && (/^x-/.test(m.id) || m.id === 'm-1') && m.ok).length === 5, { what: 'acks from both devices', timeout: 8000 });
+    await waitFor(() => c.json.filter((m) => m.t === 'ack' && /^x-/.test(m.id) && m.ok).length === 4 && d.json.filter((m) => m.t === 'ack' && (/^x-/.test(m.id) || m.id === 'm-1') && m.ok).length === 5, { what: 'acks from both devices' });
     await waitFor(() => capture(ctx, 'cc-int').includes('got:reused id from b'), { what: 'reused id delivered' });
     const lines = capture(ctx, 'cc-int').split('\n').filter((l) => /^got:from-/.test(l));
     assert.strictEqual(lines.length, 8);
@@ -260,9 +263,16 @@ test('hub end to end on a throwaway tmux socket', async (t) => {
   });
 
   await t.test('unauthenticated sockets: closed after the hello timeout, at most 8 at once, the oldest gives way', async () => {
-    const idle = await client(port);
-    const code = await new Promise((r) => idle.ws.once('close', (c) => r(c)));
-    assert.strictEqual(code, 4008);
+    const sideConfig = { ...config, stateDir: path.join(home, 'state-hello') };
+    fs.mkdirSync(sideConfig.stateDir, { recursive: true, mode: 0o700 });
+    const impatient = await start(sideConfig, { peerCheck: { verify: async () => ({ ok: true, reason: null }) }, auth, registry: new Registry(sideConfig, { ctx }), log: () => {}, helloTimeoutMs: 400, probeFolder: async () => 'ok', tailnet: { viewerHost: async () => null, selfName: async () => 'studio' } });
+    try {
+      const idle = await client(impatient.port);
+      const code = await new Promise((r) => idle.ws.once('close', (c) => r(c)));
+      assert.strictEqual(code, 4008);
+    } finally {
+      await impatient.close();
+    }
     const open = [];
     for (let i = 0; i < 8; i++) {
       const x = await client(port);
@@ -456,13 +466,18 @@ test('hub end to end on a throwaway tmux socket', async (t) => {
   });
 
   await t.test('rate limit: more than 10 inputs per second are deferred, not dropped', async () => {
+    frozenAt = Date.now() + 60000;
+    const acks = () => c.json.filter((m) => m.t === 'ack' && m.id.startsWith('r-'));
     for (let i = 0; i < 15; i++) c.send({ t: 'key', id: `r-${i}`, sessionId: 'cc-int', key: 'Escape' });
-    await waitFor(() => c.json.filter((m) => m.t === 'ack' && m.id.startsWith('r-')).length === 15, { what: 'rate acks' });
-    const limited = c.json.filter((m) => m.t === 'ack' && m.id.startsWith('r-') && m.error === 'rate-limited');
-    assert.ok(limited.length >= 3, `limited ${limited.length}`);
-    await new Promise((r) => setTimeout(r, 1100));
-    c.send({ t: 'key', id: limited[0].id, sessionId: 'cc-int', key: 'Escape' });
-    await waitFor(() => c.json.some((m) => m.t === 'ack' && m.id === limited[0].id && m.ok), { what: 'retry accepted' });
+    await waitFor(() => acks().length === 15, { what: 'rate acks' });
+    const limited = acks().filter((m) => m.error === 'rate-limited').map((m) => m.id);
+    assert.deepStrictEqual(limited.sort(), ['r-10', 'r-11', 'r-12', 'r-13', 'r-14']);
+    assert.strictEqual(acks().filter((m) => m.ok).length, 10);
+    frozenAt += 1000;
+    c.send({ t: 'key', id: limited[0], sessionId: 'cc-int', key: 'Escape' });
+    await waitFor(() => acks().some((m) => m.id === limited[0] && m.ok), { what: 'retry accepted' });
+    clockOffset = frozenAt - Date.now();
+    frozenAt = null;
   });
 
   await t.test('a second client resumes with its token; a message to a session in a terminal continues it here', async () => {

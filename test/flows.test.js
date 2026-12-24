@@ -60,7 +60,8 @@ async function activeItemFor(api, terminal) {
 
 async function shownInactive(api) {
   let items = await api.inactiveView.getChildren();
-  while (api.inactiveView.rebuilding) {
+  // Bounded: on a slow machine the poller asks for the next rebuild before this one ends, and the loop never stopped.
+  for (let round = 0; round < 5 && api.inactiveView.rebuilding; round += 1) {
     await api.inactiveView.rebuilding;
     items = await api.inactiveView.getChildren();
   }
@@ -150,6 +151,32 @@ test('🔍 without a row falls back to the active terminal instead of throwing',
   api.deactivate();
 });
 
+test('a picker closed while the session list is still loading ends the command', async () => {
+  const { fake, api } = await setup();
+  await api.activeView.ready;
+  api.inactiveView.inactiveSessions = () => new Promise(() => {});
+  const before = fake.vscode.window.terminals.length;
+  await fake.run('claudeSessions.openNew');
+  assert.strictEqual(fake.vscode.window.terminals.length, before, 'a dismissed picker opens nothing');
+  api.deactivate();
+});
+
+test('a poll requested during a pass gets one follow-up pass, however often the timer asks again', async () => {
+  const { api } = await setup();
+  await api.activeView.ready;
+  await api.tracker.poll();
+  let passes = 0;
+  api.tracker.pollOnce = async () => {
+    passes++;
+    await settle();
+    if (passes < 10) api.tracker.poll();
+  };
+  api.tracker.poll();
+  await api.tracker.poll();
+  assert.ok(passes >= 2 && passes <= 3, `the caller waited for ${passes} passes`);
+  api.deactivate();
+});
+
 const focusMoves = (fake) => fake.executed.filter(([id]) => /focus(Next|Previous)Pane|focusNext$|focusAtIndex/.test(id)).length;
 
 test('a split made with VS Code itself joins its group with one pane check and focus returns to it', async () => {
@@ -220,13 +247,22 @@ test('a capture keeps the known order inside a split even when the right pane is
   api.deactivate();
 });
 
-test('a status change redraws without re-reading the session list; a close re-reads it once', async () => {
+test('a status change redraws without re-reading the session list; a close re-reads it once', async (t) => {
+  // The extension also reads the config dirs of every live process (`ps eww`), so a session of this machine starting or stopping would re-read the list.
+  const childProcess = require('child_process');
+  const { execFile } = childProcess;
+  t.mock.method(childProcess, 'execFile', (cmd, args, ...rest) => (cmd === 'ps' && args[0] === 'eww' ? rest.at(-1)(null, '') : execFile(cmd, args, ...rest)));
+  for (const f of fs.readdirSync(registryDir)) fs.rmSync(path.join(registryDir, f));
   const id = '99999999-0000-0000-0000-000000000009';
   writeSession(id, 'status flip');
   const claude = startClaude(id);
+  // Activation warms the search cache 5 s later and lists the sessions for it, which a slow run would count as a re-read.
+  const realTimeout = global.setTimeout;
+  const timers = t.mock.method(global, 'setTimeout', (fn, ms, ...rest) => (ms === 5000 ? undefined : realTimeout(fn, ms, ...rest)));
   const { fake, api } = await setup();
-  const t = fake.vscode.window.createTerminal({ name: 'flip', pid: claude.pid });
-  t.show();
+  timers.mock.restore();
+  const tab = fake.vscode.window.createTerminal({ name: 'flip', pid: claude.pid });
+  tab.show();
   await api.activeView.ready;
   await api.tracker.poll();
   await new Promise((r) => setTimeout(r, 80));
@@ -243,7 +279,9 @@ test('a status change redraws without re-reading the session list; a close re-re
   await api.inactiveView.getChildren();
   assert.strictEqual(reads, 0, 'busy/idle only redraws');
   stopClaude(claude);
-  t.dispose();
+  tab.dispose();
+  // Not by listing while waiting: that would split the redraws of one close into two reads.
+  for (const end = Date.now() + 10000; api.tracker.lastLive.includes(id) && Date.now() < end; ) await settle();
   await new Promise((r) => setTimeout(r, 300));
   await api.inactiveView.getChildren();
   assert.strictEqual(reads, 1, 'a close re-reads the list once');
@@ -333,8 +371,9 @@ test('with a credentials file the plugin syncs on its own after start, without a
   const api = fake.activate();
   try {
     await api.activeView.ready;
-    await new Promise((r) => setTimeout(r, 4000));
-    assert.ok(cloud.files.has(`Claude Sessions/${path.basename(workspace)}/${id}.jsonl`), 'the favorite was uploaded without any click');
+    const uploaded = `Claude Sessions/${path.basename(workspace)}/${id}.jsonl`;
+    for (const end = Date.now() + 60000; !cloud.files.has(uploaded) && Date.now() < end; ) await settle();
+    assert.ok(cloud.files.has(uploaded), 'the favorite was uploaded without any click');
     assert.strictEqual(fake.context.get('claudeSessions.syncConnected'), true);
   } finally {
     api.deactivate();
@@ -403,6 +442,9 @@ test('checkUpdate installs at once, reports pendingVersion and restarts the exte
   const original = { latestRelease: updater.latestRelease, downloadRelease: updater.downloadRelease };
   updater.latestRelease = async () => ({ version: '99.0.0' });
   updater.downloadRelease = async () => path.join(os.tmpdir(), 'fake.vsix');
+  const realSetTimeout = global.setTimeout;
+  const held = [];
+  global.setTimeout = (fn, ms, ...args) => (fn.name === 'tryActivate' ? (held.push({ fn, ms }), realSetTimeout(() => {}, 0)) : realSetTimeout(fn, ms, ...args));
   try {
     const { fake, api } = await setup();
     assert.strictEqual((await api.hubState()).pendingVersion, null);
@@ -413,10 +455,12 @@ test('checkUpdate installs at once, reports pendingVersion and restarts the exte
     assert.strictEqual((await api.hubState()).lastUpdateCheck.result, 'installed');
     assert.deepStrictEqual(await api.hubExecute({ id: 'u2', type: 'checkUpdate' }), { started: true, current: out.current });
     assert.ok(!fake.executed.some(([id]) => id === 'workbench.action.restartExtensionHost'), 'not before the grace period');
-    await new Promise((r) => setTimeout(r, 5500));
+    assert.deepStrictEqual(held.map((h) => h.ms), [5000], 'the restart waits for the grace period');
+    held[0].fn();
     assert.strictEqual(fake.executed.filter(([id]) => id === 'workbench.action.restartExtensionHost').length, 1);
     api.deactivate();
   } finally {
+    global.setTimeout = realSetTimeout;
     Object.assign(updater, original);
   }
 });
@@ -844,9 +888,11 @@ test('the machine name is asked once after start and lands in the register', asy
   const api = fake.activate();
   try {
     await api.activeView.ready;
-    await new Promise((r) => setTimeout(r, 4500));
+    const register = `Claude Sessions/${path.basename(workspace)}/machines/fresh_3.json`;
+    const named = () => cloud.files.has(register) && JSON.parse(cloud.files.get(register).body).name === 'Mac Studio Office';
+    for (const end = Date.now() + 60000; !named() && Date.now() < end; ) await settle();
     assert.strictEqual(fake.config.machineName, 'Mac Studio Office');
-    const entry = JSON.parse(cloud.files.get(`Claude Sessions/${path.basename(workspace)}/machines/fresh_3.json`).body);
+    const entry = JSON.parse(cloud.files.get(register).body);
     assert.strictEqual(entry.name, 'Mac Studio Office');
     assert.ok(Array.isArray(entry.sessions) && entry.sessions.length > 0, 'the register lists this machine\'s sessions');
   } finally {

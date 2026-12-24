@@ -204,6 +204,7 @@ async function start(config, deps = {}) {
   };
   const conns = new Set();
   const buckets = new Map();
+  const inputClock = deps.inputClock || Date.now;
   const headers = baseHeaders(config);
   const limits = auth.limits || {};
   const maxUnauthed = limits.maxUnauthed || MAX_UNAUTHENTICATED;
@@ -318,7 +319,7 @@ async function start(config, deps = {}) {
   }
 
   function allow(deviceId) {
-    const now = Date.now();
+    const now = inputClock();
     const b = buckets.get(deviceId) || { tokens: RATE_PER_SEC, at: now };
     b.tokens = Math.min(RATE_PER_SEC, b.tokens + ((now - b.at) / 1000) * RATE_PER_SEC);
     b.at = now;

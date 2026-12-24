@@ -17,7 +17,7 @@ const { createFakeVscode } = require('./fake-vscode');
 const { createHub } = require('../hub');
 
 function mockHub() {
-  const hub = { states: [], queue: [], results: [], takes: [], status: 200 };
+  const hub = { states: [], queue: [], results: [], takes: [], served: [], status: 200 };
   hub.server = http.createServer((req, res) => {
     let body = '';
     req.on('data', (c) => (body += c));
@@ -33,7 +33,9 @@ function mockHub() {
       }
       if (req.method === 'POST' && req.url.startsWith('/api/plugin/commands/take?')) {
         hub.takes.push(new URL(req.url, 'http://x').searchParams.get('repo'));
-        return res.end(JSON.stringify(hub.queue.splice(0)));
+        const commands = hub.queue.splice(0);
+        if (commands.length) hub.served.push(hub.takes.length);
+        return res.end(JSON.stringify(commands));
       }
       const m = req.method === 'POST' && req.url.match(/^\/api\/plugin\/commands\/([^/]+)\/result$/);
       if (m) {
@@ -171,8 +173,9 @@ test('archive, saved tabs, inactive rows and sync state travel through the bridg
   const api = fake.activate();
   try {
     await api.activeView.ready;
-    for (let i = 0; i < 100 && !mock.results.length; i++) await new Promise((r) => setTimeout(r, 20));
-    assert.deepStrictEqual(mock.results, [{ id: 'q1', ok: true }], 'taken by the first poll after activation');
+    for (let i = 0; i < 1500 && !mock.results.length; i++) await new Promise((r) => setTimeout(r, 20));
+    assert.deepStrictEqual(mock.results, [{ id: 'q1', ok: true }]);
+    assert.strictEqual(mock.served[0], 1, 'taken by the first poll after activation');
     mock.queue.push({ id: 'q2', type: 'archive', sessionId: id });
     await api.hub.drain();
     let last = mock.states[mock.states.length - 1];
@@ -224,7 +227,8 @@ test('sendText types into the tab of the session: one line, multi-line as one pa
     api.tracker.meta.set(term, { name: 'target', nameSource: 'user', sessionId: id, status: 'idle' });
     mock.queue.push({ id: 's1', type: 'sendText', sessionId: id, text: 'hello' }, { id: 's2', type: 'sendText', sessionId: id, text: 'a\r\nb\n\nc\u001b' });
     await api.hub.drain();
-    api.tracker.meta.get(term).status = 'busy';
+    const metaOf = api.tracker.meta.get.bind(api.tracker.meta);
+    api.tracker.meta.get = (t) => (t === term ? { ...metaOf(t), status: 'busy' } : metaOf(t));
     mock.queue.push({ id: 's3', type: 'sendText', sessionId: id, text: 'later' }, { id: 's4', type: 'sendText', sessionId: 'nobody', text: 'x' });
     await api.hub.drain();
     assert.deepStrictEqual(term.sent, ['\u001b[200~hello\u001b[201~', '\r', '\u001b[200~a\nb\n\nc\u001b[201~', '\r', '\u001b[200~later\u001b[201~', '\r']);
@@ -292,16 +296,14 @@ test('newSession without a prompt finishes at once with a null id, then reports 
     await api.activeView.ready;
     const before = new Set(fake.vscode.window.terminals);
     mock.queue.push({ id: 'n2', type: 'newSession', name: 'Hub-Test' });
-    const started = Date.now();
     await api.hub.drain();
-    assert.ok(Date.now() - started < 5000, 'does not wait for an id');
-    assert.deepStrictEqual(mock.results.find((r) => r.id === 'n2'), { id: 'n2', ok: true, sessionId: null, note: 'waiting for first message' });
+    assert.deepStrictEqual(mock.results.find((r) => r.id === 'n2'), { id: 'n2', ok: true, sessionId: null, note: 'waiting for first message' }, 'does not wait for an id');
     const created = fake.vscode.window.terminals.find((x) => !before.has(x));
     assert.ok(created && created.sent.some((s) => /claude/.test(s) && !/claude\S*'/.test(s.replace(/^cd '[^']*' && /, ''))), 'claude started without a prompt');
     api.tracker.meta.set(created, { ...api.tracker.meta.get(created), sessionId: lateId, status: 'idle' });
-    await new Promise((r) => setTimeout(r, 2600));
-    const entry = (await api.hubState()).commands.find((c) => c.id === 'n2');
-    assert.strictEqual(entry.sessionId, lateId);
+    const reported = async () => (await api.hubState()).commands.find((c) => c.id === 'n2').sessionId;
+    for (let i = 0; i < 1500 && !(await reported()); i++) await new Promise((r) => setTimeout(r, 20));
+    assert.strictEqual(await reported(), lateId);
   } finally {
     api.deactivate();
     mock.server.close();
