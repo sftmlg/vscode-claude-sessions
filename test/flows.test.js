@@ -247,13 +247,22 @@ test('a capture keeps the known order inside a split even when the right pane is
   api.deactivate();
 });
 
-test('a status change redraws without re-reading the session list; a close re-reads it once', async () => {
+test('a status change redraws without re-reading the session list; a close re-reads it once', async (t) => {
+  // The extension also reads the config dirs of every live process (`ps eww`), so a session of this machine starting or stopping would re-read the list.
+  const childProcess = require('child_process');
+  const { execFile } = childProcess;
+  t.mock.method(childProcess, 'execFile', (cmd, args, ...rest) => (cmd === 'ps' && args[0] === 'eww' ? rest.at(-1)(null, '') : execFile(cmd, args, ...rest)));
+  for (const f of fs.readdirSync(registryDir)) fs.rmSync(path.join(registryDir, f));
   const id = '99999999-0000-0000-0000-000000000009';
   writeSession(id, 'status flip');
   const claude = startClaude(id);
+  // Activation warms the search cache 5 s later and lists the sessions for it, which a slow run would count as a re-read.
+  const realTimeout = global.setTimeout;
+  const timers = t.mock.method(global, 'setTimeout', (fn, ms, ...rest) => (ms === 5000 ? undefined : realTimeout(fn, ms, ...rest)));
   const { fake, api } = await setup();
-  const t = fake.vscode.window.createTerminal({ name: 'flip', pid: claude.pid });
-  t.show();
+  timers.mock.restore();
+  const tab = fake.vscode.window.createTerminal({ name: 'flip', pid: claude.pid });
+  tab.show();
   await api.activeView.ready;
   await api.tracker.poll();
   await new Promise((r) => setTimeout(r, 80));
@@ -270,7 +279,9 @@ test('a status change redraws without re-reading the session list; a close re-re
   await api.inactiveView.getChildren();
   assert.strictEqual(reads, 0, 'busy/idle only redraws');
   stopClaude(claude);
-  t.dispose();
+  tab.dispose();
+  // Not by listing while waiting: that would split the redraws of one close into two reads.
+  for (const end = Date.now() + 10000; api.tracker.lastLive.includes(id) && Date.now() < end; ) await settle();
   await new Promise((r) => setTimeout(r, 300));
   await api.inactiveView.getChildren();
   assert.strictEqual(reads, 1, 'a close re-reads the list once');
