@@ -17,7 +17,7 @@ function createFakeNextcloud({ loginName = 'david', appPassword = 'app-secret' }
       const body = Buffer.concat(chunks);
       if (options.slowPut && req.method === 'PUT' && req.url.endsWith(options.slowPut.suffix)) await new Promise((r) => setTimeout(r, options.slowPut.ms));
       const url = new URL(req.url, 'http://x');
-      const base = `http://127.0.0.1:${server.address().port}`;
+      const base = `http://${req.headers.host}`;
       if (url.pathname === '/index.php/login/v2' && req.method === 'POST') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify({ poll: { token: 'poll-token', endpoint: `${base}/login/v2/poll` }, login: `${base}/login/v2/flow/abc` }));

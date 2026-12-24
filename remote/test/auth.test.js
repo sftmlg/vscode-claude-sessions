@@ -1,4 +1,6 @@
 'use strict';
+const { execFile } = require('child_process');
+const { promisify } = require('util');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -518,7 +520,8 @@ test('peer check honours configured proxy processes and uids', async () => {
 test('peer check on a real loopback connection identifies this test process as no proxy', { skip: process.platform !== 'darwin' && 'macOS only' }, async () => {
   const server = http.createServer((q, s) => s.end());
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const check = createPeerCheck({});
+  const run = (file, args) => promisify(execFile)(file, args, { maxBuffer: 8 * 1024 * 1024 }).then((r) => r.stdout);
+  const check = createPeerCheck({}, { run });
   try {
     const verdict = await new Promise((resolve, reject) => {
       server.once('request', (q, s) => {

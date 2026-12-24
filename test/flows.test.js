@@ -442,6 +442,9 @@ test('checkUpdate installs at once, reports pendingVersion and restarts the exte
   const original = { latestRelease: updater.latestRelease, downloadRelease: updater.downloadRelease };
   updater.latestRelease = async () => ({ version: '99.0.0' });
   updater.downloadRelease = async () => path.join(os.tmpdir(), 'fake.vsix');
+  const realSetTimeout = global.setTimeout;
+  const held = [];
+  global.setTimeout = (fn, ms, ...args) => (fn.name === 'tryActivate' ? (held.push({ fn, ms }), realSetTimeout(() => {}, 0)) : realSetTimeout(fn, ms, ...args));
   try {
     const { fake, api } = await setup();
     assert.strictEqual((await api.hubState()).pendingVersion, null);
@@ -452,10 +455,12 @@ test('checkUpdate installs at once, reports pendingVersion and restarts the exte
     assert.strictEqual((await api.hubState()).lastUpdateCheck.result, 'installed');
     assert.deepStrictEqual(await api.hubExecute({ id: 'u2', type: 'checkUpdate' }), { started: true, current: out.current });
     assert.ok(!fake.executed.some(([id]) => id === 'workbench.action.restartExtensionHost'), 'not before the grace period');
-    await new Promise((r) => setTimeout(r, 5500));
+    assert.deepStrictEqual(held.map((h) => h.ms), [5000], 'the restart waits for the grace period');
+    held[0].fn();
     assert.strictEqual(fake.executed.filter(([id]) => id === 'workbench.action.restartExtensionHost').length, 1);
     api.deactivate();
   } finally {
+    global.setTimeout = realSetTimeout;
     Object.assign(updater, original);
   }
 });

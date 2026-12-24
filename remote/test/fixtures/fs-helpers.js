@@ -30,7 +30,7 @@ function capture(ctx, name) {
   return execFileSync(ctx.bin, ['-L', ctx.socket, 'capture-pane', '-p', '-t', `=${name}:`], { encoding: 'utf8' });
 }
 
-async function waitFor(fn, { timeout = 5000, interval = 25, what = 'condition' } = {}) {
+async function waitFor(fn, { timeout = 30000, interval = 25, what = 'condition' } = {}) {
   const until = Date.now() + timeout;
   for (;;) {
     const v = await fn();

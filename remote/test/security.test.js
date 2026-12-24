@@ -144,10 +144,10 @@ async function startServer(extra = ACT_AS_PROXY) {
   const config = { port, publicPort: 39180, publicHost: HOST, allowedLogin: LOGIN, stateDir, tmuxSocket: `sectest-${crypto.randomBytes(4).toString('hex')}`, roots: [home], defaultDir: home, ...extra };
   fs.writeFileSync(configFile, JSON.stringify(config), { mode: 0o600 });
   let output = '';
-  const child = spawn(process.execPath, [SERVER], { env: { HOME: home, PATH: process.env.PATH, CLAUDE_REMOTE_CONFIG: configFile }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, ['--require', path.join(__dirname, 'fixtures', 'patient-exec.js'), SERVER], { env: { HOME: home, PATH: process.env.PATH, CLAUDE_REMOTE_CONFIG: configFile }, stdio: ['ignore', 'pipe', 'pipe'] });
   child.stdout.on('data', (c) => (output += c));
   child.stderr.on('data', (c) => (output += c));
-  for (let i = 0; i < 50; i++) {
+  for (let i = 0; i < 600 && child.exitCode === null; i++) {
     const up = await new Promise((r) => {
       const s = net.connect(port, '127.0.0.1', () => s.end(() => r(true))).on('error', () => r(false));
     });

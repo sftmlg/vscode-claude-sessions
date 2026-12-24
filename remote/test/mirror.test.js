@@ -53,7 +53,12 @@ test('mirror integration on a throwaway socket', async (t) => {
     await waitFor(() => a.text().includes('got:line 4'), { what: 'output' });
     const seqs = a.frames.map((f) => f.seq);
     seqs.forEach((s, i) => i && assert.strictEqual(s, seqs[i - 1] + 1));
-    assert.ok(a.frames.length - 1 < 10, `expected coalescing, got ${a.frames.length - 1} frames`);
+
+    m.flush();
+    const before = a.frames.length;
+    for (let i = 0; i < 10; i++) m.onOutput(m.paneId, Buffer.from(`burst ${i}\r\n`));
+    await waitFor(() => a.text().includes('burst 9'), { what: 'burst' });
+    assert.strictEqual(a.frames.length - before, 1, 'output of one burst travels in one frame');
   });
 
   const b = viewer('b');
