@@ -151,6 +151,32 @@ test('🔍 without a row falls back to the active terminal instead of throwing',
   api.deactivate();
 });
 
+test('a picker closed while the session list is still loading ends the command', async () => {
+  const { fake, api } = await setup();
+  await api.activeView.ready;
+  api.inactiveView.inactiveSessions = () => new Promise(() => {});
+  const before = fake.vscode.window.terminals.length;
+  await fake.run('claudeSessions.openNew');
+  assert.strictEqual(fake.vscode.window.terminals.length, before, 'a dismissed picker opens nothing');
+  api.deactivate();
+});
+
+test('a poll requested during a pass gets one follow-up pass, however often the timer asks again', async () => {
+  const { api } = await setup();
+  await api.activeView.ready;
+  await api.tracker.poll();
+  let passes = 0;
+  api.tracker.pollOnce = async () => {
+    passes++;
+    await settle();
+    if (passes < 10) api.tracker.poll();
+  };
+  api.tracker.poll();
+  await api.tracker.poll();
+  assert.ok(passes >= 2 && passes <= 3, `the caller waited for ${passes} passes`);
+  api.deactivate();
+});
+
 const focusMoves = (fake) => fake.executed.filter(([id]) => /focus(Next|Previous)Pane|focusNext$|focusAtIndex/.test(id)).length;
 
 test('a split made with VS Code itself joins its group with one pane check and focus returns to it', async () => {
@@ -334,8 +360,9 @@ test('with a credentials file the plugin syncs on its own after start, without a
   const api = fake.activate();
   try {
     await api.activeView.ready;
-    await new Promise((r) => setTimeout(r, 4000));
-    assert.ok(cloud.files.has(`Claude Sessions/${path.basename(workspace)}/${id}.jsonl`), 'the favorite was uploaded without any click');
+    const uploaded = `Claude Sessions/${path.basename(workspace)}/${id}.jsonl`;
+    for (const end = Date.now() + 60000; !cloud.files.has(uploaded) && Date.now() < end; ) await settle();
+    assert.ok(cloud.files.has(uploaded), 'the favorite was uploaded without any click');
     assert.strictEqual(fake.context.get('claudeSessions.syncConnected'), true);
   } finally {
     api.deactivate();
@@ -845,9 +872,11 @@ test('the machine name is asked once after start and lands in the register', asy
   const api = fake.activate();
   try {
     await api.activeView.ready;
-    await new Promise((r) => setTimeout(r, 4500));
+    const register = `Claude Sessions/${path.basename(workspace)}/machines/fresh_3.json`;
+    const named = () => cloud.files.has(register) && JSON.parse(cloud.files.get(register).body).name === 'Mac Studio Office';
+    for (const end = Date.now() + 60000; !named() && Date.now() < end; ) await settle();
     assert.strictEqual(fake.config.machineName, 'Mac Studio Office');
-    const entry = JSON.parse(cloud.files.get(`Claude Sessions/${path.basename(workspace)}/machines/fresh_3.json`).body);
+    const entry = JSON.parse(cloud.files.get(register).body);
     assert.strictEqual(entry.name, 'Mac Studio Office');
     assert.ok(Array.isArray(entry.sessions) && entry.sessions.length > 0, 'the register lists this machine\'s sessions');
   } finally {

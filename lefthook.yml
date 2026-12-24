@@ -7,4 +7,4 @@ pre-commit:
 pre-push:
   commands:
     verify:
-      run: node --test --test-force-exit $(ls test/*.test.js | grep -v stability) remote/test/*.test.js
+      run: node --test --test-force-exit --test-timeout=180000 $(ls test/*.test.js | grep -v stability) remote/test/*.test.js
