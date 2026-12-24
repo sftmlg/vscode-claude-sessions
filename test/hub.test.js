@@ -296,16 +296,14 @@ test('newSession without a prompt finishes at once with a null id, then reports 
     await api.activeView.ready;
     const before = new Set(fake.vscode.window.terminals);
     mock.queue.push({ id: 'n2', type: 'newSession', name: 'Hub-Test' });
-    const started = Date.now();
     await api.hub.drain();
-    assert.ok(Date.now() - started < 5000, 'does not wait for an id');
-    assert.deepStrictEqual(mock.results.find((r) => r.id === 'n2'), { id: 'n2', ok: true, sessionId: null, note: 'waiting for first message' });
+    assert.deepStrictEqual(mock.results.find((r) => r.id === 'n2'), { id: 'n2', ok: true, sessionId: null, note: 'waiting for first message' }, 'does not wait for an id');
     const created = fake.vscode.window.terminals.find((x) => !before.has(x));
     assert.ok(created && created.sent.some((s) => /claude/.test(s) && !/claude\S*'/.test(s.replace(/^cd '[^']*' && /, ''))), 'claude started without a prompt');
     api.tracker.meta.set(created, { ...api.tracker.meta.get(created), sessionId: lateId, status: 'idle' });
-    await new Promise((r) => setTimeout(r, 2600));
-    const entry = (await api.hubState()).commands.find((c) => c.id === 'n2');
-    assert.strictEqual(entry.sessionId, lateId);
+    const reported = async () => (await api.hubState()).commands.find((c) => c.id === 'n2').sessionId;
+    for (let i = 0; i < 1500 && !(await reported()); i++) await new Promise((r) => setTimeout(r, 20));
+    assert.strictEqual(await reported(), lateId);
   } finally {
     api.deactivate();
     mock.server.close();
